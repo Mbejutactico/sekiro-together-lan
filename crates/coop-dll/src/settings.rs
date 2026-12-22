@@ -85,6 +85,10 @@ pub struct NetSettings {
     pub transport: TransportSetting,
     pub udp_host_address: String,
     pub udp_port: u16,
+    /// UDP: a host answers joiners on its own network, a joiner without an address looks for one.
+    pub lan_discovery: bool,
+    /// UDP host: ask the router to open the port (only needed for friends on the internet).
+    pub udp_upnp: bool,
     /// 1 = connect at game start without the items (the old automatic role).
     pub auto_connect: bool,
     /// [DEBUG] host and an echo peer inside this game: the puppet replays you 1 s late.
@@ -102,6 +106,8 @@ impl Default for NetSettings {
             transport: TransportSetting::Auto,
             udp_host_address: String::new(),
             udp_port: DEFAULT_PORT,
+            lan_discovery: true,
+            udp_upnp: true,
             auto_connect: false,
             loopback: false,
             loopback_peers: 0,
@@ -309,6 +315,8 @@ fn parse_net(ini: &Ini, warn: &mut Vec<String>) -> NetSettings {
         transport,
         udp_host_address: ini.text("udp_host_address"),
         udp_port: ini.num("udp_port", DEFAULT_PORT as u32, 1024, 65535, warn) as u16,
+        lan_discovery: ini.flag("lan_discovery", true, warn),
+        udp_upnp: ini.flag("udp_upnp", true, warn),
         auto_connect: ini.flag("auto_connect", false, warn),
         loopback: ini.flag("loopback", false, warn),
         loopback_peers: ini.num("loopback_peers", 0, 0, crate::peers::MAX_PEERS as u32, warn) as u8,
@@ -669,9 +677,18 @@ native_notices = 0
 transport = @TRANSPORT@
 ; Joining over UDP: the host's IP address, e.g. 203.0.113.7 or 203.0.113.7:28100.
 ; A UDP host finds its address in udp_join_code.txt next to this file.
+; Empty = look for the host on your own network (see lan_discovery).
 udp_host_address = @HOST@
 ; UDP port the host listens on (opened in the router with UPnP).
 udp_port = 28100
+; 1 = over UDP, a joiner without udp_host_address finds the host by itself when both PCs
+;     are on the same network (home, a cable between them, or a virtual LAN like Radmin VPN
+;     or ZeroTier), with the same password. No Steam and no internet needed. Uses UDP 28101:
+;     allow it in both firewalls. 0 = off.
+lan_discovery = 1
+; 1 = a UDP host asks the router to open udp_port (UPnP), for friends on the internet.
+;     0 = never touch the router; enough for playing on the same network.
+udp_upnp = 1
 ; 1 = connect at game start without the items (find a friend with the same
 ;     password, or open your world). 0 = the items decide.
 auto_connect = 0
@@ -847,10 +864,12 @@ fn load_text() -> Option<String> {
 
 fn describe(n: &NetSettings) -> String {
     format!(
-        "transport {:?}, udp {}:{}, name {:?}, password {}, auto_connect {}, loopback {}, loopback_peers {}",
+        "transport {:?}, udp {}:{}, lan_discovery {}, udp_upnp {}, name {:?}, password {}, auto_connect {}, loopback {}, loopback_peers {}",
         n.transport,
         if n.udp_host_address.is_empty() { "-" } else { n.udp_host_address.as_str() },
         n.udp_port,
+        n.lan_discovery,
+        n.udp_upnp,
         n.player_name,
         if n.password.is_empty() { "NOT SET" } else { "set" },
         n.auto_connect,

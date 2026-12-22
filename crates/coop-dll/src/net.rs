@@ -14,6 +14,10 @@
 //!   exists within `STEAM_FALLBACK_AFTER`.
 //! - UDP: the host listens on `udp_port` and opens it with UPnP (the join code goes to
 //!   `udp_join_code.txt`), the joiner connects to `udp_host_address`.
+//! - LAN (`lan_discovery`, coop-net `lan.rs`): a UDP host also answers joiners on its own
+//!   network, and a joiner without `udp_host_address` (transport udp or auto) looks for it
+//!   there. What it finds is only an address: the join itself is the normal UDP one. With
+//!   `auto` it runs beside the Steam search, whichever finds the host first.
 //! - Debug `loopback` runs host and client inside one game, with the remote side fed our
 //!   own snapshots delayed by `LOOPBACK_DELAY`: the puppet then replays you one second late.
 //!   That tests the whole pipeline on one PC. With the native remote option on it also
@@ -39,6 +43,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use coop_net::lan::{self, Beacon, HostInfo, LAN_PORT, Search};
 use coop_net::upnp::{self, Mapping};
 use coop_net::{
     DST_ALL, Datagram, Event, Inert, LeaveWhy, RejectReason, Role, Session, Snapshot, steam_addr, steam_id_of,
@@ -71,6 +76,11 @@ const MAX_GAME_INBOX: usize = 8192;
 /// transport = auto: if no lobby is settled (hosting or joined) this long after
 /// start, UDP is used instead.
 const STEAM_FALLBACK_AFTER: Duration = Duration::from_secs(15);
+/// LAN: a host that was found but does not answer the join for this long is reported (its
+/// firewall lets the search through but not the session), and another one may be tried.
+const LAN_ANSWER_WITHIN: Duration = Duration::from_secs(10);
+/// LAN: searching this long without a result shows what to check.
+const LAN_HINT_AFTER: Duration = Duration::from_secs(15);
 /// How often a missing Steam API is looked up again (it appears once the game has
 /// logged in to Steam).
 const STEAM_RETRY_EVERY: Duration = Duration::from_secs(2);
@@ -274,6 +284,94 @@ struct UdpOpen {
     upnp: Option<Arc<Mutex<UpnpState>>>,
     /// Joiner: the host's address (for the status line).
     peer: Option<SocketAddr>,
+    lan_host: Option<LanHost>,
+}
+
+/// UDP host: what the players on our own network need.
+struct LanHost {
+    /// Our addresses there (for the status line).
+    ips: Vec<Ipv4Addr>,
+    /// Answers searching joiners (`lan_discovery`).
+    beacon: Option<Beacon>,
+    /// Joiners already logged (they ask every second).
+    answered: Vec<Ipv4Addr>,
+}
+
+impl LanHost {
+    fn open(cfg: &NetSettings) -> Self {
+        let beacon = cfg.lan_discovery.then(|| Beacon::new(&cfg.password)).and_then(|b| match b {
+            Ok(b) => {
+                log::line(&format!("lan: answering joiners on this network (UDP {LAN_PORT})"));
+                Some(b)
+            }
+            Err(e) => {
+                log::line(&format!("lan: could not open UDP port {LAN_PORT} ({e}), joiners need our address"));
+                None
+            }
+        });
+        // More than three would not fit, and the network of the default route comes first.
+        Self { ips: lan::local_subnets().iter().take(3).map(|n| n.ip).collect(), beacon, answered: Vec::new() }
+    }
+
+    fn tick(&mut self, info: &HostInfo) {
+        let Some(beacon) = &self.beacon else { return };
+        for ip in beacon.poll(info) {
+            if self.answered.len() < 32 && !self.answered.contains(&ip) {
+                log::line(&format!("lan: told a joiner at {ip} where we are"));
+                self.answered.push(ip);
+            }
+        }
+    }
+}
+
+/// Joiner without an address: the search on our own network.
+struct LanJoin {
+    search: Search,
+    since: Instant,
+    /// When we started joining the host it found (`Net::udp_peer`).
+    joining: Option<Instant>,
+}
+
+impl LanJoin {
+    /// Only for a joiner that may use UDP and has no address to go to.
+    fn wanted(cfg: &NetSettings, want: Want, now: Instant) -> Option<Self> {
+        let wanted = want == Want::Join
+            && cfg.lan_discovery
+            && cfg.transport != TransportSetting::Steam
+            && cfg.udp_host_address.trim().is_empty();
+        wanted.then(|| {
+            log::line(&format!("lan: looking for a host on this network (UDP {LAN_PORT})"));
+            Self { search: Search::new(&cfg.password), since: now, joining: None }
+        })
+    }
+}
+
+/// Status line of a joiner that looks for its host on the network only.
+fn lan_search_text(searching: Duration) -> String {
+    if searching < LAN_HINT_AFTER {
+        "searching for a host on your network...".into()
+    } else {
+        format!(
+            "no host on your network yet - has it used the Bell, with transport = udp and the same password? \
+             Is UDP {LAN_PORT} allowed in both firewalls? Or set udp_host_address"
+        )
+    }
+}
+
+/// Status line of a UDP host: the join code for the internet, the addresses for our own networks.
+fn host_text(upnp: Option<&UpnpState>, ips: &[Ipv4Addr], port: u16) -> String {
+    let lan = ips.iter().map(|ip| format!("{ip}:{port}")).collect::<Vec<_>>().join(" or ");
+    let near = if lan.is_empty() { String::new() } else { format!(" - same network: {lan}") };
+    match upnp {
+        None if lan.is_empty() => format!("UDP host on port {port}, but this PC is on no network"),
+        None => format!("UDP host on your network, address {lan}"),
+        Some(UpnpState::Working) => "UDP host, opening the router port (UPnP)...".into(),
+        Some(UpnpState::Mapped(m)) if upnp::is_non_public(m.external_ip) => {
+            format!("UDP host, join code {} (WARNING: no public IP, the friend probably cannot reach it){near}", m.join_code())
+        }
+        Some(UpnpState::Mapped(m)) => format!("UDP host, join code {} (saved to udp_join_code.txt){near}", m.join_code()),
+        Some(UpnpState::Failed(e)) => format!("UDP host on port {port}, UPnP failed: {e}{near}"),
+    }
 }
 
 /// The display name: the setting, else the Steam name, else "Wolf".
@@ -363,16 +461,25 @@ fn open_udp(cfg: &NetSettings, want: Want, name: &str, hub: Option<&Hub>) -> Res
         // (live 2026-10-23: he launched while we were still loading).
         #[cfg(feature = "testsync")]
         crate::testsync::start_http_server();
-        Ok(UdpOpen { session, role: RoleState::Host, upnp: Some(start_upnp(cfg.udp_port)), peer: None })
+        Ok(UdpOpen {
+            session,
+            role: RoleState::Host,
+            upnp: cfg.udp_upnp.then(|| start_upnp(cfg.udp_port)),
+            peer: None,
+            lan_host: Some(LanHost::open(cfg)),
+        })
     } else {
         let host = parse_udp_address(&cfg.udp_host_address, cfg.udp_port)
             .ok_or_else(|| "udp_host_address is missing or not an IP address".to_owned())?;
-        let any: SocketAddr = "0.0.0.0:0".parse().unwrap();
-        // No echo peers on a joiner (they only run while we host).
-        let session = udp_session(any, Role::Client { host }, cfg, name, None)
-            .map_err(|e| format!("could not open a UDP socket: {e}"))?;
-        Ok(UdpOpen { session, role: RoleState::Client, upnp: None, peer: Some(host) })
+        let session = udp_client(host, cfg, name)?;
+        Ok(UdpOpen { session, role: RoleState::Client, upnp: None, peer: Some(host), lan_host: None })
     }
+}
+
+fn udp_client(host: SocketAddr, cfg: &NetSettings, name: &str) -> Result<Session, String> {
+    let any: SocketAddr = "0.0.0.0:0".parse().unwrap();
+    // No echo peers on a joiner (they only run while we host).
+    udp_session(any, Role::Client { host }, cfg, name, None).map_err(|e| format!("could not open a UDP socket: {e}"))
 }
 
 /// What the loopback echo peer sends back after `LOOPBACK_DELAY`.
@@ -790,6 +897,9 @@ pub struct Net {
     own_name: String,
     /// UDP host only: UPnP result, filled by a background thread (can take seconds).
     upnp: Option<Arc<Mutex<UpnpState>>>,
+    lan_host: Option<LanHost>,
+    /// Until we are connected, over whatever transport.
+    lan_join: Option<LanJoin>,
     /// New on every (re)connection (unique across `Net`s, `EPOCHS`); the client re-runs
     /// the join and the host resends the join snapshot then.
     epoch: u64,
@@ -864,6 +974,15 @@ impl Net {
             // The Steam name is only looked up when no name is set.
             let steam_api = if cfg.player_name.trim().is_empty() { steam::Api::load().ok() } else { None };
             let name = display_name(&cfg, steam_api.as_deref());
+            let now = Instant::now();
+            if let Some(lan) = LanJoin::wanted(&cfg, want, now) {
+                // Nothing to connect to yet: a placeholder, as while Steam comes up.
+                let mut net = Self::base(Session::with_transport(Box::new(Inert), Role::Host, &cfg.password, &name), cfg);
+                net.want = want;
+                net.own_name = name;
+                net.lan_join = Some(lan);
+                return Some(net);
+            }
             return match open_udp(&cfg, want, &name, hub.as_ref()) {
                 Ok(u) => {
                     log::line(&format!("net: UDP, role {:?} ({want:?}), name {:?}", u.role, name));
@@ -885,7 +1004,9 @@ impl Net {
         log::line(&format!("net: Steam transport, role {want:?} (transport {:?})", cfg.transport));
         let name = display_name(&cfg, None);
         let placeholder = Session::with_transport(wrap(Box::new(Inert), hub.as_ref()), Role::Host, &cfg.password, &name);
+        let lan = LanJoin::wanted(&cfg, want, now);
         let mut net = Self::base(placeholder, cfg);
+        net.lan_join = lan;
         net.want = want;
         net.own_name = name;
         net.transport = Transport::Steam;
@@ -918,6 +1039,8 @@ impl Net {
             join_needs_address: false,
             own_name: DEFAULT_NAME.to_owned(),
             upnp: None,
+            lan_host: None,
+            lan_join: None,
             epoch: EPOCHS.load(Ordering::Acquire),
             connected_once: false,
             enemy_inbox: Vec::new(),
@@ -937,6 +1060,7 @@ impl Net {
         net.role = u.role;
         net.upnp = u.upnp;
         net.udp_peer = u.peer;
+        net.lan_host = u.lan_host;
         net
     }
 
@@ -1051,6 +1175,7 @@ impl Net {
                 self.role = u.role;
                 self.upnp = u.upnp;
                 self.udp_peer = u.peer;
+                self.lan_host = u.lan_host;
                 self.transport = Transport::Udp;
                 true
             }
@@ -1065,6 +1190,45 @@ impl Net {
                 false
             }
         }
+    }
+
+    /// The network side of `lan_discovery`. Once per frame, after `steam_tick`.
+    fn lan_tick(&mut self, now: Instant) {
+        let players = 1 + self.peer_count().min(MAX_PLAYERS) as u8;
+        if let Some(host) = &mut self.lan_host {
+            let max_players = crate::tuning::max_players();
+            host.tick(&HostInfo { port: self.cfg.udp_port, players, max_players, name: &self.own_name });
+        }
+        let Some(mut lan) = self.lan_join.take() else { return };
+        if self.connected() {
+            return; // the search ends here
+        }
+        // In the friend's Steam lobby: that one is connecting already.
+        if self.steam.as_ref().and_then(|s| s.lobby.as_ref()).is_some_and(|l| l.ready()) {
+            self.lan_join = Some(lan);
+            return;
+        }
+        let found = lan.search.poll(now);
+        if lan.search.other_version() {
+            self.notify_reject(RejectReason::Version, now);
+        }
+        // The search goes on while we join, so a host that moved to another address is found.
+        let may_try = lan.joining.is_none_or(|t| now.duration_since(t) >= LAN_ANSWER_WITHIN);
+        if let Some(f) = found.filter(|f| may_try && self.udp_peer != Some(f.addr)) {
+            lan.joining = Some(now);
+            log::line(&format!("lan: found {:?} at {} ({}/{} players)", f.name, f.addr, f.players, f.max_players));
+            match udp_client(f.addr, &self.cfg, &self.own_name) {
+                Ok(session) => {
+                    self.session = session;
+                    self.role = RoleState::Client;
+                    self.transport = Transport::Udp;
+                    self.udp_peer = Some(f.addr);
+                    self.steam = None; // ends its lobby search
+                }
+                Err(e) => log::line(&format!("net: {e}")),
+            }
+        }
+        self.lan_join = Some(lan);
     }
 
     /// We joined with Kindred Charm and the host closed its world (Bye, or its Steam
@@ -1084,6 +1248,7 @@ impl Net {
     pub fn on_frame(&mut self, player: Option<Chr>, anim: i32, motion: &mut crate::motion::Motion) {
         let now = Instant::now();
         self.steam_tick(now);
+        self.lan_tick(now);
 
         self.hkb_inbox.clear();
         // Enemy states are consumed in this same frame (enemies.rs runs after
@@ -1523,9 +1688,11 @@ impl Net {
         if let Some(link) = &self.steam {
             let in_lobby = link.lobby.as_ref().is_some_and(|l| l.ready());
             if self.join_needs_address && !in_lobby {
-                return "host not found over Steam - to join over UDP, put the host's join code \
-                        (udp_join_code.txt) in udp_host_address in sekiro_coop_settings.ini"
-                    .into();
+                let also = if self.lan_join.is_some() { " or on your network" } else { "" };
+                return format!(
+                    "host not found over Steam{also} - to join over UDP, put the host's join code \
+                     (udp_join_code.txt) in udp_host_address in sekiro_coop_settings.ini"
+                );
             }
             return match (&link.lobby, &link.error) {
                 (Some(lobby), _) if lobby.ready() && self.role == RoleState::Host => {
@@ -1541,9 +1708,19 @@ impl Net {
         }
         match self.role {
             RoleState::Host => self.join_info().unwrap_or_else(|| "hosting - waiting for a companion".into()),
-            RoleState::Client => format!("searching for host at {} (UDP)...", self.udp_peer.map_or_else(String::new, |a| a.to_string())),
+            RoleState::Client => {
+                let at = self.udp_peer.map_or_else(String::new, |a| a.to_string());
+                // Found by the search, but the join gets no answer at all (not even a refusal).
+                let silent = self.lan_join.as_ref().and_then(|l| l.joining).is_some_and(|t| {
+                    t.elapsed() >= LAN_ANSWER_WITHIN && self.reject_notice.is_none_or(|(_, said)| said < t)
+                });
+                if silent {
+                    return format!("found the host at {at}, but it does not answer - allow that UDP port in its firewall");
+                }
+                format!("searching for host at {at} (UDP)...")
+            }
             RoleState::Loopback => "loopback test, waiting for the echo peer".into(),
-            RoleState::Pending => "starting...".into(),
+            RoleState::Pending => self.lan_join.as_ref().map_or_else(|| "starting...".into(), |l| lan_search_text(l.since.elapsed())),
         }
     }
 
@@ -1601,18 +1778,14 @@ fn start_upnp(port: u16) -> Arc<Mutex<UpnpState>> {
 }
 
 impl Net {
-    /// UDP host: the join code to give a friend, or why there is none.
+    /// UDP host: the addresses to give a friend, or why there is none.
     fn join_info(&self) -> Option<String> {
-        let state = self.upnp.as_ref()?.lock().ok()?;
-        Some(match &*state {
-            UpnpState::Working => "UDP host, opening the router port (UPnP)...".into(),
-            UpnpState::Mapped(m) if upnp::is_non_public(m.external_ip) => format!(
-                "UDP host, join code {} (WARNING: no public IP, the friend probably cannot reach it)",
-                m.join_code()
-            ),
-            UpnpState::Mapped(m) => format!("UDP host, join code {} (saved to udp_join_code.txt)", m.join_code()),
-            UpnpState::Failed(e) => format!("UDP host on port {}, UPnP failed: {e}", self.cfg.udp_port),
-        })
+        let ips = &self.lan_host.as_ref()?.ips;
+        let state = match &self.upnp {
+            Some(s) => Some(s.lock().ok()?),
+            None => None,
+        };
+        Some(host_text(state.as_deref(), ips, self.cfg.udp_port))
     }
 }
 
@@ -1919,6 +2092,75 @@ mod tests {
         // Ours to both echoes, echo 2's to the host and (relayed) to echo 1.
         got.sort();
         assert_eq!(got, vec![(0, 0), (0, 2), (1, 0), (9, 2)]);
+    }
+
+    #[test]
+    fn only_a_joiner_without_an_address_searches_the_network() {
+        let base = NetSettings { password: "susi".into(), ..Default::default() };
+        let now = Instant::now();
+        let wanted = |cfg: &NetSettings, want| LanJoin::wanted(cfg, want, now).is_some();
+        assert!(wanted(&base, Want::Join), "auto: beside Steam");
+        assert!(wanted(&NetSettings { transport: TransportSetting::Udp, ..base.clone() }, Want::Join));
+        assert!(!wanted(&base, Want::Host) && !wanted(&base, Want::Auto));
+        assert!(!wanted(&NetSettings { transport: TransportSetting::Steam, ..base.clone() }, Want::Join));
+        assert!(!wanted(&NetSettings { udp_host_address: "192.168.1.5".into(), ..base.clone() }, Want::Join));
+        assert!(!wanted(&NetSettings { lan_discovery: false, ..base }, Want::Join));
+    }
+
+    #[test]
+    fn a_udp_host_shows_its_addresses_with_and_without_the_router() {
+        let ips = [Ipv4Addr::new(192, 168, 1, 50), Ipv4Addr::new(26, 1, 2, 3)];
+        assert_eq!(host_text(None, &ips[..1], 28100), "UDP host on your network, address 192.168.1.50:28100");
+        assert_eq!(host_text(None, &ips, 28100), "UDP host on your network, address 192.168.1.50:28100 or 26.1.2.3:28100");
+        assert!(host_text(None, &[], 28100).contains("no network"));
+        let failed = UpnpState::Failed("No UPnP router found".into());
+        let t = host_text(Some(&failed), &ips[..1], 28100);
+        assert!(t.contains("UPnP failed: No UPnP router found") && t.ends_with(" - same network: 192.168.1.50:28100"), "{t}");
+        assert!(!host_text(Some(&failed), &[], 28100).contains("same network"));
+    }
+
+    #[test]
+    fn a_fruitless_search_says_what_to_check() {
+        assert_eq!(lan_search_text(Duration::from_secs(3)), "searching for a host on your network...");
+        let t = lan_search_text(LAN_HINT_AFTER);
+        assert!(t.contains("28101") && t.contains("firewall") && t.contains("udp_host_address"), "{t}");
+    }
+
+    /// The mod's own host and joiner, up to the connection, over the real network of this PC.
+    #[test]
+    #[ignore = "needs a private network and the UDP ports 28100 and 28101 free"]
+    fn two_games_meet_through_the_lan_search() {
+        let cfg = NetSettings {
+            password: "susi".into(),
+            player_name: "Emma".into(),
+            transport: TransportSetting::Udp,
+            udp_upnp: false,
+            ..Default::default()
+        };
+        let mut host = Net::from_udp(cfg.clone(), open_udp(&cfg, Want::Host, "Emma", None).unwrap(), "Emma".into());
+        assert!(host.is_host() && host.upnp.is_none());
+        assert!(host.status_text().starts_with("UDP host on your network, address "), "{}", host.status_text());
+
+        let start = Instant::now();
+        let idle = Session::with_transport(Box::new(Inert), Role::Host, &cfg.password, "Kuro");
+        let mut joiner = Net::base(idle, cfg.clone());
+        joiner.own_name = "Kuro".into();
+        joiner.want = Want::Join;
+        joiner.lan_join = LanJoin::wanted(&cfg, Want::Join, start);
+        assert_eq!(joiner.status_text(), "searching for a host on your network...");
+        assert!(!joiner.is_client() && !joiner.is_host() && joiner.link_state() == Link::Searching);
+
+        while !(host.connected() && joiner.connected() && joiner.lan_join.is_none()) {
+            assert!(start.elapsed() < Duration::from_secs(10), "host: {}, joiner: {}", host.status_text(), joiner.status_text());
+            for net in [&mut host, &mut joiner] {
+                let now = Instant::now();
+                net.lan_tick(now);
+                net.session.poll(now);
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        assert!(joiner.is_client() && joiner.udp_peer.is_some_and(|a| a.port() == 28100));
+        assert_eq!(host.lan_host.as_ref().unwrap().answered.len(), 1);
     }
 
     #[test]

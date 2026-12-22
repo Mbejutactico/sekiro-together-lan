@@ -87,6 +87,20 @@ Steps:
 - Steam lobbies only work when Sekiro is owned on that Steam account and Steam is online. If Steam doesn't work for you, use direct UDP.
 - The password only gets sent as a hash.
 
+#### Same network (LAN)
+
+Both PCs at home, a cable between them, or a virtual LAN like Radmin VPN or ZeroTier? Then nobody has to type an address, and neither Steam lobbies nor internet are needed:
+
+1. Everyone: same `password` and `transport = udp`. Leave `udp_host_address` empty.
+2. Host: **Kindred Bell**. Joiners: **Kindred Charm**. The joiner looks for the host on the network and joins it, whoever goes first.
+3. Firewall: the host needs UDP **28100** and **28101** open, joiners **28101**. On Windows, allow Sekiro on private networks when it asks. On Linux see [docs/LINUX.md](docs/LINUX.md).
+
+The host also shows its address on the network (`address 192.168.1.50:28100`), in case you want to type it into `udp_host_address`. Set `udp_upnp = 0` if you only play like this: the mod then leaves your router alone. `lan_discovery = 0` turns the search off.
+
+Tailscale has no broadcast, so the search does not work over it: use the host's address there.
+
+Not sure if the network or the game is the problem? `cargo run -p coop-net --example lan_probe -- host <password>` on one PC and `... -- join <password>` on the other test the same search and connection without the game.
+
 #### Direct UDP, step by step
 
 All of this is in `[ADVANCED]` in `sekiro_coop_settings.ini` (next to `sekiro_coop.dll`).

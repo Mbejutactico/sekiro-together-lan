@@ -81,6 +81,9 @@ Back up `AppData/Roaming/Sekiro` before playing, same as on Windows.
 - Direct UDP: the host needs port **28100 UDP** open. Steam Deck has no firewall. On a PC with a firewall:
   - ufw (Ubuntu, Mint): `sudo ufw allow 28100/udp`
   - firewalld (Fedora, Nobara): `sudo firewall-cmd --add-port=28100/udp` (add `--permanent` to keep it)
+- Same network (LAN search): the host needs **28100 and 28101 UDP**, a joiner **28101 UDP**. The joiner needs it too because the firewall does not see that the host's answer belongs to its broadcast.
+  - ufw, host: `sudo ufw allow 28100:28101/udp`, joiner: `sudo ufw allow 28101/udp`
+  - firewalld, host: `sudo firewall-cmd --add-port=28100-28101/udp`, joiner: `sudo firewall-cmd --add-port=28101/udp`
 - Can't open ports? A virtual LAN works on Linux too, like ZeroTier or Tailscale (Radmin VPN is Windows only). Use the host's VPN IP as `udp_host_address`.
 
 ## Things I don't know yet

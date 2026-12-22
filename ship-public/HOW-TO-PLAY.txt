@@ -46,6 +46,15 @@ CONNECTION
 Steam by default, falls back to direct UDP after 15 s. Steam lobbies only work
 when Sekiro is owned on that Steam account and Steam is online; otherwise use UDP.
 
+SAME NETWORK (home, a cable, or a virtual LAN like Radmin VPN or ZeroTier)
+No Steam lobby, no internet and no address needed.
+1. Everyone: same password, transport = udp, udp_host_address empty.
+2. Host uses the Kindred Bell, joiners the Kindred Charm. They find each other.
+3. Firewall: the host needs UDP 28100 and 28101 open, joiners 28101.
+   On Windows, allow Sekiro on private networks when it asks.
+Only play like this? udp_upnp = 0 leaves your router alone.
+Tailscale has no broadcast: type the host's address there.
+
 DIRECT UDP (in [ADVANCED] in sekiro_coop_settings.ini)
 Host:
 1. transport = udp (or auto, then it switches after 15 s).
