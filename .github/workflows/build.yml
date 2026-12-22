@@ -1,0 +1,111 @@
+# Prueba y compila el mod en Windows. Cada push deja el zip como artefacto de la ejecución;
+# una etiqueta v* que coincida con MOD_VERSION (ui.rs) lo publica además como pre-release.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  network:
+    name: Red (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pruebas de coop-net y coop-audit
+        run: cargo test --locked -p coop-net -p coop-audit
+
+  windows:
+    name: DLL (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Versión
+        run: |
+          version="$(sed -n 's/^pub const MOD_VERSION: &str = "\(.*\)";.*/\1/p' crates/coop-dll/src/ui.rs)"
+          test -n "$version"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "la etiqueta $GITHUB_REF_NAME no coincide con MOD_VERSION ($version)"; exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # Solo para que la DLL tenga la ficha de versión; sin rc.exe se compila igual.
+      - name: rc.exe en el PATH
+        shell: pwsh
+        run: |
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\rc.exe" -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
+          if ($rc) { $rc.DirectoryName >> $env:GITHUB_PATH }
+
+      - name: Pruebas
+        run: |
+          cargo test --locked -p coop-net -p coop-audit
+          cargo test --locked -p sekiro_coop --no-default-features --features dev-native -- net:: settings::
+
+      # Sin «testsync»: es para compilaciones de prueba del autor (envía registros y DLL entre jugadores).
+      - name: Compilar
+        run: cargo build --locked --release -p sekiro_coop --no-default-features --features dev-native
+
+      - name: Armar el zip
+        run: |
+          out="dist/sekiro-together"
+          mkdir -p "$out/licenses"
+          cp target/release/sekiro_coop.dll ship/sekiro-coop.me3 ship-public/HOW-TO-PLAY.txt ship-public/LICENSE.txt "$out/"
+          cp ship-public/licenses/* "$out/licenses/"
+          cd dist
+          "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -a -c -f "sekiro-together-v$VERSION.zip" sekiro-together
+          sha256sum "sekiro-together-v$VERSION.zip" > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sekiro-together
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    name: Publicar
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [network, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sekiro-together
+          path: dist
+      - name: Crear el release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          [[ -f "$notes" ]] || { notes=/tmp/notes.md; echo "$GITHUB_REF_NAME" > "$notes"; }
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "Sekiro Together ${GITHUB_REF_NAME#v}" --notes-file "$notes"

@@ -1,6 +1,12 @@
 ![Sekiro Together](media/banner.jpg)
 
-# Sekiro Together
+# Sekiro Together (fork con búsqueda en LAN · fork with LAN search)
+
+> **Español:** fork de [Sekiro Together](https://github.com/Tihvert/sekiro-coop), de **Tihvert** (MIT). Casi todo es trabajo suyo. Este fork agrega la [búsqueda en la red local](#same-network-lan): el invitado encuentra solo al anfitrión, sin lobby de Steam, sin internet y sin escribir una IP. Usa el mismo protocolo que la versión 1.0.9 original. Los errores de este fork se reportan **aquí**, no a Tihvert.
+>
+> **English:** fork of [Sekiro Together](https://github.com/Tihvert/sekiro-coop) by **Tihvert** (MIT); nearly all of it is their work. This fork adds the [LAN search](#same-network-lan): a joiner finds the host by itself, with no Steam lobby, no internet and no address to type. Same protocol as the original 1.0.9. Report problems with this fork **here**, not to Tihvert.
+>
+> The downloads, Nexus page, Discord and donations below are Tihvert's.
 
 Co-op mod for **Sekiro: Shadows Die Twice**. Kinda like the Elden Ring Seamless Co-op mod but for Sekiro. You and your friends (2-6 players) play in the same world, fight the same enemies and bosses, and the session doesn't die when someone dies, warps or hits a loading screen. (It used to be called Sekiro Seamless Co-op, renamed so nobody mixes it up with LukeYui's mods.)
 
@@ -206,6 +212,7 @@ Crypto works too:
 
 ## Changelog
 
+- **1.0.9 lan1** (this fork, 2026-12-22): a UDP joiner without an address finds the host on its own network (`lan_discovery`), `udp_upnp = 0` leaves the router alone, a UDP host shows its address on the network. Tested between two simulated PCs, not in the game yet.
 - **1.0.9 beta** (2026-11-03): if you and your friend run different mod versions the game now tells you, even when they can still connect. A boss that only got scaled on one side could look stuck on the other (it never dies there), so update both. Also some extra logging for the npc talk lock. Not tested in game yet.
 - **1.0.8 beta** (2026-11-02): after a session your own world got put back wrong, so doors and areas you hadn't been to with your friend could end up shut. Fixed, only the parts you actually saw get written back now. The short gap when Sword Saint Isshin changes his health bar doesn't count as running from the fight anymore. If you're alive but stuck with no control (black screen, Esc does nothing), keep pressing Esc or Start: the mod lets go of its own holds, and if that's not enough it warps you to your last idol. Linux and Steam Deck should work now through Proton (see above), not tested yet. Not tested in game yet either, so tell me if something's off
 - **1.0.7 beta** (2026-11-01): if you died in a boss fight and your friend finished it, you woke up at your idol even when the game moves everyone somewhere after the boss (the Divine Dragon sends you to Ashina Castle). Now you get taken to your friend. Doors that stayed shut with no way to open them get checked after every loading screen now, not only after resting. And if your last game didn't close normally, the mod tells you how to stop a session and which logs to send. Not tested in game yet, so tell me if it acts weird

@@ -57,8 +57,8 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Tihvert"
-      VALUE "FileDescription", "Sekiro Together (me3 mod)"
+      VALUE "CompanyName", "Mbejutactico (fork of Tihvert's Sekiro Together)"
+      VALUE "FileDescription", "Sekiro Together, fork with LAN search (me3 mod)"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "sekiro_coop"
       VALUE "LegalCopyright", "MIT, https://github.com/Tihvert/sekiro-coop"

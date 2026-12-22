@@ -1,5 +1,6 @@
-SEKIRO TOGETHER 1.0.9 beta - quick guide
+SEKIRO TOGETHER 1.0.9 lan1 - quick guide
 =============================================
+Fork with LAN search. Original mod by Tihvert (MIT).
 
 Beta, still buggy. Back up your saves before playing.
 Full readme, known bugs and source: https://github.com/Tihvert/sekiro-coop
